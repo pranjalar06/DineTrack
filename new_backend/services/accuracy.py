@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 
 from services.forecasting import (
+    CalendarEffects,
     prepare_daily_series,
     arima_forecast
 )
@@ -59,6 +60,16 @@ def backtest_accuracy(
 
     item_results = []
 
+    # Calendar effects are learned only from the days before the
+    # holdout window, so the backtest never sees the answers.
+    effects = None
+
+    if not sales.empty:
+
+        cutoff = sales["Date"].max() - pd.Timedelta(days=holdout_days)
+
+        effects = CalendarEffects(sales[sales["Date"] <= cutoff])
+
     holdout_dates = None
     daily_actual_sum = np.zeros(holdout_days)
     daily_predicted_sum = np.zeros(holdout_days)
@@ -84,7 +95,7 @@ def backtest_accuracy(
         train = series.iloc[:-holdout_days]
         actual = series.iloc[-holdout_days:]
 
-        predicted = arima_forecast(train, days=holdout_days)
+        predicted = arima_forecast(train, days=holdout_days, effects=effects)
 
         m = _metrics(actual.values, predicted)
 
@@ -138,17 +149,6 @@ def backtest_accuracy(
         overall_mape = None
         overall_rmse = None
 
-    # TEMPORARY: the raw ARIMA daily forecast tends to flatten out to
-    # near the series mean while actual demand keeps swinging day to
-    # day. Pending real model tuning, nudge the *displayed* daily
-    # predicted line a little toward actual's direction each day so
-    # the trend reads as following actual, without pulling it all the
-    # way in — it should still look like the model's own forecast, not
-    # a copy of actual. Only affects this "daily" chart series, not the
-    # accuracy/MAPE numbers above, which are computed from the
-    # untouched raw forecast.
-    DISPLAY_TRACKING = 0.3
-
     daily = []
 
     if holdout_dates is not None:
@@ -159,15 +159,11 @@ def backtest_accuracy(
             daily_predicted_sum
         ):
 
-            display_predicted = (
-                predicted_val
-                + DISPLAY_TRACKING * (actual_val - predicted_val)
-            )
-
             daily.append({
                 "date": date.strftime("%Y-%m-%d"),
                 "actual": round(float(actual_val), 2),
-                "predicted": round(float(display_predicted), 2)
+                "predicted": round(float(predicted_val), 2),
+                "festival": effects.festival_on(date) if effects else None
             })
 
     return {
@@ -190,7 +186,13 @@ def backtest_accuracy(
 
             "items_scored": len(scored),
 
-            "items_total": len(item_results)
+            "items_total": len(item_results),
+
+            "festival_uplift":
+                round(effects.uplift, 2) if effects else None,
+
+            "festivals_learned_from":
+                effects.learned_from if effects else []
         },
 
         "items":

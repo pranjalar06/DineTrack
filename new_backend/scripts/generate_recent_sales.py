@@ -1,7 +1,8 @@
 """
 Extend the sales history past the last real day (2026-09-13) up to
-2026-11-02 with synthetic days, so the dashboard's 14-day backtest
-window covers 20 Oct - 2 Nov 2026.
+2026-12-03 with synthetic days, so the 7-day forecast starts on
+4 Dec 2026 and the dashboard's 15-day backtest window covers
+19 Nov - 3 Dec 2026.
 
 Each synthetic day copies the item/size mix of a real day with the
 same weekday (so the existing weekend lift carries over), then scales
@@ -32,14 +33,17 @@ from services.accuracy import backtest_accuracy
 SALES_FILE = "data/two_month_sales_data.csv"
 
 REAL_END = pd.Timestamp("2026-09-13")
-GEN_END = pd.Timestamp("2026-11-02")
-HOLDOUT_DAYS = 14
+GEN_END = pd.Timestamp("2026-12-03")
+HOLDOUT_DAYS = 15  # keep in sync with services/workspace.py
 
 # Date -> demand multiplier
 FESTIVALS = {
     "2026-10-02": 1.35,  # Gandhi Jayanti (holiday)
     "2026-10-20": 1.80,  # Dussehra
     "2026-10-29": 1.60,  # Karwa Chauth (evening dine-out)
+    "2026-11-08": 1.40,  # Diwali
+    "2026-11-11": 1.30,  # Bhai Dooj
+    "2026-11-24": 1.25,  # Guru Nanak Jayanti (holiday)
 }
 
 WEEKEND_BOOST = 1.15  # on top of the weekend lift already in the data

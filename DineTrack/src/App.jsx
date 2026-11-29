@@ -9,10 +9,13 @@ import {
 } from "lucide-react";
 import {
   AreaChart, Area, BarChart, Bar, CartesianGrid, Cell, LineChart, Line,
-  ResponsiveContainer, Tooltip, XAxis, YAxis
+  ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis
 } from "recharts";
 
-const API = import.meta.env.VITE_API_URL || "http://localhost:8000";
+// The backend runs on the same machine that serves this page, on port
+// 8000. Using the page's own host means a phone that opened
+// http://<laptop-ip>:5173 talks to http://<laptop-ip>:8000.
+const API = import.meta.env.VITE_API_URL || `${window.location.protocol}//${window.location.hostname}:8000`;
 
 // The AJ Fast Food account is backed by real data; every other account
 // signs up into an empty workspace with the same pages.
@@ -54,7 +57,6 @@ const nav = [
   ["forecast", "Demand Forecast", TrendingUp],
   ["orders", "Purchase Orders", ShoppingCart],
   ["waste", "Waste Control", Leaf],
-  ["data", "Data Upload", Upload],
 ];
 
 const PRIMARY_TAB_IDS = ["overview", "pos", "orders", "inventory"];
@@ -75,14 +77,17 @@ const defaultSettings = {
   critical_days: 2,
   low_days: 4,
   normal_days: 7,
-  refresh_interval_seconds: 0
+  refresh_interval_seconds: 0,
+  order_threshold_units: 10,
+  supplier_name: "",
+  supplier_email: ""
 };
 
 const fallback = {
   sales_period: { start: "", end: "" },
   forecast: { days: 7, total_expected_units: 0 },
   inventory: { total_ingredients: 0, critical: 0, low: 0, orders_required: 0, waste_risk_items: 0 },
-  model_accuracy: { accuracy_pct: null, mape: null, rmse: null, holdout_days: 14 },
+  model_accuracy: { accuracy_pct: null, mape: null, rmse: null, holdout_days: 15 },
   critical_items: [], orders: [], waste: []
 };
 
@@ -125,6 +130,14 @@ function shortDate(d) {
   return x.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
 }
 
+// Dashed marker + name on festival days from the festival calendar
+function festivalLines(rows) {
+  return rows.filter(r => r.festival).map(r => (
+    <ReferenceLine key={r.date} x={r.date} stroke="var(--amber-fg)" strokeDasharray="3 3"
+      label={{ value: r.festival, position: "insideTopLeft", fill: "var(--amber-fg)", fontSize: 10 }}/>
+  ));
+}
+
 function StatusPill({ status }) {
   const cls = String(status || "").toLowerCase().replaceAll(" ", "-");
   return <span className={`pill ${cls}`}>{status}</span>;
@@ -149,9 +162,12 @@ function App() {
       .finally(() => setChecking(false));
   }, []);
 
-  function handleAuth({ token, user }) {
+  const [justSignedUp, setJustSignedUp] = useState(false);
+
+  function handleAuth({ token, user }, isNew = false) {
     authToken = token;
     writeToken(token);
+    setJustSignedUp(isNew);
     setUser(user);
   }
 
@@ -163,7 +179,7 @@ function App() {
 
   if (checking) return <div className="auth-shell"><div className="auth-loading">Loading DineTrack…</div></div>;
   if (!user) return <AuthPage onAuth={handleAuth}/>;
-  return <Dashboard key={user.email} user={user} onLogout={logout}/>;
+  return <Dashboard key={user.email} user={user} onLogout={logout} justSignedUp={justSignedUp}/>;
 }
 
 function AuthPage({ onAuth }) {
@@ -195,7 +211,7 @@ function AuthPage({ onAuth }) {
       });
       const data = await r.json();
       if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Please fill in every field");
-      onAuth(data);
+      onAuth(data, isSignup);
     } catch (e) {
       setError(e.message === "Failed to fetch" ? `Could not reach the DineTrack API at ${API}. Start FastAPI first.` : e.message);
     } finally {
@@ -265,14 +281,19 @@ function AuthPage({ onAuth }) {
   </div>
 }
 
-function Dashboard({ user, onLogout }) {
+function Dashboard({ user, onLogout, justSignedUp }) {
   const isBlank = user.workspace !== DEMO_WORKSPACE;
+  // Data upload is a pop-up: opens right after sign-up, and from
+  // Settings / the setup checklist for new (non-demo) workspaces.
+  const [uploadOpen, setUploadOpen] = useState(justSignedUp && isBlank);
   const [page, setPage] = useState("overview");
   const [accountOpen, setAccountOpen] = useState(false);
   const [dashboard, setDashboard] = useState(fallback);
   const [inventory, setInventory] = useState([]);
   const [forecast, setForecast] = useState([]);
   const [orders, setOrders] = useState([]);
+  const [orderInfo, setOrderInfo] = useState({ orders: [], supplier: {} });
+  const [purchaseOrders, setPurchaseOrders] = useState([]);
   const [waste, setWaste] = useState([]);
   const [menu, setMenu] = useState([]);
   const [accuracy, setAccuracy] = useState({ overall: {}, items: [] });
@@ -306,7 +327,7 @@ function Dashboard({ user, onLogout }) {
     setLoading(true);
     setError("");
     try {
-      const [d, i, f, o, w, m, a, s, st, ds] = await Promise.all([
+      const [d, i, f, o, w, m, a, s, st, ds, po] = await Promise.all([
         get("/api/dashboard"),
         get("/api/inventory"),
         get("/api/forecast"),
@@ -316,12 +337,15 @@ function Dashboard({ user, onLogout }) {
         get("/api/accuracy"),
         get("/api/sales/log"),
         get("/api/settings"),
-        get("/api/data/status")
+        get("/api/data/status"),
+        get("/api/purchase-orders")
       ]);
       setDashboard(d);
       setInventory(i.inventory || []);
       setForecast(f.forecast || []);
       setOrders(o.orders || []);
+      setOrderInfo(o || { orders: [], supplier: {} });
+      setPurchaseOrders(po.purchase_orders || []);
       setWaste(w.waste_risk || []);
       setMenu(m.menu || []);
       setAccuracy(a || { overall: {}, items: [] });
@@ -379,6 +403,11 @@ function Dashboard({ user, onLogout }) {
       title: `${inv.low} ingredient${inv.low > 1 ? "s" : ""} running low`,
       desc: "Add them to your grocery list."
     });
+    if (orderInfo.ready_to_order) list.push({
+      id: "po-ready", tone: "blue", icon: Mail, page: "orders",
+      title: "Purchase order ready to send",
+      desc: "Low items reached your order threshold. Review and email it."
+    });
     if (inv.orders_required > 0) list.push({
       id: "orders", tone: "blue", icon: ShoppingCart, page: "orders",
       title: `${inv.orders_required} item${inv.orders_required > 1 ? "s" : ""} need reordering`,
@@ -390,7 +419,7 @@ function Dashboard({ user, onLogout }) {
       desc: "Check the waste control page."
     });
     return list;
-  }, [dashboard]);
+  }, [dashboard, orderInfo]);
 
   const filteredInventory = useMemo(() => {
     const q = query.toLowerCase().trim();
@@ -402,19 +431,12 @@ function Dashboard({ user, onLogout }) {
     return forecast.filter(x => !q || String(x.item).toLowerCase().includes(q));
   }, [forecast, query]);
 
-  const forecastChart = useMemo(() => {
-    const byDate = {};
-    filteredForecast.forEach(x => {
-      byDate[x.date] = (byDate[x.date] || 0) + Number(x.forecast_quantity || 0);
-    });
-    return Object.entries(byDate).map(([date, value]) => ({ date: shortDate(date), demand: Number(value.toFixed(1)) }));
-  }, [filteredForecast]);
-
   const accuracyChart = useMemo(() => {
     return (accuracy.daily || []).map(x => ({
       date: shortDate(x.date),
       actual: Number(x.actual || 0),
-      predicted: Number(x.predicted || 0)
+      predicted: Number(x.predicted || 0),
+      festival: x.festival || null
     }));
   }, [accuracy]);
 
@@ -532,15 +554,15 @@ function Dashboard({ user, onLogout }) {
         <section className="content">
           {error && <div className="error-banner"><AlertTriangle size={18}/><span>{error}</span><button onClick={load}>Retry</button></div>}
 
-          {page === "overview" && <Overview isBlank={isBlank} restaurantName={settings.restaurant_name} dataStatus={dataStatus} dashboard={dashboard} accuracyChart={accuracyChart} topForecast={topForecast} inventory={inventory} waste={waste} navigate={navigate} loading={loading}/>}
+          {page === "overview" && <Overview isBlank={isBlank} restaurantName={settings.restaurant_name} dataStatus={dataStatus} dashboard={dashboard} accuracyChart={accuracyChart} topForecast={topForecast} inventory={inventory} waste={waste} navigate={navigate} onOpenUpload={() => setUploadOpen(true)} loading={loading}/>}
           {page === "pos" && <PointOfSale menu={menu} loading={loading} onSaleComplete={load}/>}
           {page === "saleslog" && <SalesLog log={salesLog} loading={loading}/>}
           {page === "inventory" && <Inventory rows={filteredInventory} loading={loading} navigate={navigate}/>}
-          {page === "forecast" && <Forecast rows={filteredForecast} chart={forecastChart} top={topForecast} accuracy={accuracy} loading={loading}/>}
-          {page === "orders" && <Orders rows={orders} loading={loading}/>}
+          {page === "forecast" && <Forecast rows={filteredForecast} accuracy={accuracy} recentAccuracy={accuracyChart.slice(-7)} loading={loading}/>}
+          {page === "orders" && <Orders info={orderInfo} purchaseOrders={purchaseOrders} loading={loading} onChanged={load} navigate={navigate}/>}
           {page === "waste" && <Waste rows={waste} loading={loading}/>}
-          {page === "data" && <DataUpload status={dataStatus} onUploaded={load}/>}
-          {page === "settings" && <SettingsPage settings={settings} onSave={saveSettings} saving={settingsSaving} error={settingsError}/>}
+          {page === "settings" && <SettingsPage settings={settings} onSave={saveSettings} saving={settingsSaving} error={settingsError} canUpload={isBlank} onOpenUpload={() => setUploadOpen(true)}/>}
+          {uploadOpen && <DataUploadModal status={dataStatus} onUploaded={load} onClose={() => setUploadOpen(false)} welcome={justSignedUp}/>}
 
           <footer>
             <span>DineTrack · Restaurant inventory management</span>
@@ -586,7 +608,7 @@ function PageHeading({ eyebrow, title, sub, action }) {
   </div>
 }
 
-function Overview({ isBlank, restaurantName, dataStatus, dashboard, accuracyChart, topForecast, inventory, waste, navigate, loading }) {
+function Overview({ isBlank, restaurantName, dataStatus, dashboard, accuracyChart, topForecast, inventory, waste, navigate, onOpenUpload, loading }) {
   const inv = dashboard.inventory || fallback.inventory;
   const ma = dashboard.model_accuracy || {};
   const maxTop = Math.max(...topForecast.map(x => x.demand), 1);
@@ -616,7 +638,7 @@ function Overview({ isBlank, restaurantName, dataStatus, dashboard, accuracyChar
             return <div key={kind} className={done ? "done" : ""}><span>{done ? <CheckCircle2 size={14}/> : i + 1}</span><b>{title}</b><small>{done ? "Uploaded" : desc}</small></div>;
           })}
         </div>
-        <button className="primary" onClick={() => navigate("data")}><Upload size={15}/> Upload your data <ChevronRight size={16}/></button>
+        <button className="primary" onClick={onOpenUpload}><Upload size={15}/> Upload your data <ChevronRight size={16}/></button>
       </section>
     )}
 
@@ -631,7 +653,7 @@ function Overview({ isBlank, restaurantName, dataStatus, dashboard, accuracyChar
     <div className="dashboard-grid">
       <section className="card chart-card wide">
         <div className="card-head">
-          <div><h2>Model accuracy &amp; precision</h2><p>Actual vs. predicted demand over the {ma.holdout_days || 14}-day backtest window</p></div>
+          <div><h2>Model accuracy &amp; precision</h2><p>Actual vs. predicted demand over the {ma.holdout_days || 15}-day backtest window</p></div>
           <div className="legend-chips">
             <span className="legend-chip actual"><i/> Actual</span>
             <span className="legend-chip predicted"><i/> Predicted</span>
@@ -640,12 +662,12 @@ function Overview({ isBlank, restaurantName, dataStatus, dashboard, accuracyChar
         </div>
         <div className="chart-wrap">{accuracyChart.length ? <ResponsiveContainer width="100%" height="100%"><AreaChart data={accuracyChart} margin={{top:10,right:8,left:-22,bottom:0}}><defs><linearGradient id="actualFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#8fc194" stopOpacity={0.3}/><stop offset="100%" stopColor="#8fc194" stopOpacity={0}/></linearGradient></defs><CartesianGrid vertical={false} strokeDasharray="4 5" stroke={chartGridColor}/><XAxis dataKey="date" tickLine={false} axisLine={false} tick={{fill:chartTickColor}}/>
         <YAxis
-  domain={[160, 400]}
-  ticks={[160, 200, 240, 280, 320, 360, 400]}
+  domain={[min => Math.floor(min / 40) * 40, max => Math.ceil(max / 40) * 40]}
+  allowDecimals={false}
   tickLine={false}
   axisLine={false}
   tick={{fill:chartTickColor}}
-/><Tooltip contentStyle={chartTooltipStyle} labelStyle={{color:chartTickColor}}/><Area type="monotone" dataKey="actual" name="Actual" strokeWidth={2.5} fill="url(#actualFill)" stroke="#8fc194"/><Area type="monotone" dataKey="predicted" name="Predicted" strokeWidth={2} strokeDasharray="5 4" fill="none" stroke="#5fc3dd"/></AreaChart></ResponsiveContainer> : <Empty text={loading ? "Loading backtest…" : "Not enough sales history for a backtest"}/>}</div>
+/><Tooltip contentStyle={chartTooltipStyle} labelStyle={{color:chartTickColor}}/><Area type="monotone" dataKey="actual" name="Actual" strokeWidth={2.5} fill="url(#actualFill)" stroke="#8fc194"/><Area type="monotone" dataKey="predicted" name="Predicted" strokeWidth={2} strokeDasharray="5 4" fill="none" stroke="#5fc3dd"/>{festivalLines(accuracyChart)}</AreaChart></ResponsiveContainer> : <Empty text={loading ? "Loading backtest…" : "Not enough sales history for a backtest"}/>}</div>
       </section>
 
       <section className="card alerts-card">
@@ -892,315 +914,393 @@ function Inventory({ rows, loading, navigate }) {
   </div>
 }
 
-function Forecast({ rows, chart, top, accuracy, loading }) {
-  const [item, setItem] = useState("ALL");
-
-  const items = [...new Set(rows.map((x) => x.item))];
-
-  const shown =
-    item === "ALL"
-      ? rows
-      : rows.filter((x) => x.item === item);
-
-  const chartRows =
-    item === "ALL"
-      ? chart
-      : (() => {
-          const m = {};
-
-          shown.forEach((x) => {
-            m[x.date] =
-              (m[x.date] || 0) +
-              Number(x.forecast_quantity || 0);
-          });
-
-          return Object.entries(m).map(
-            ([date, demand]) => ({
-              date: shortDate(date),
-              demand
-            })
-          );
-        })();
-
-  return (
-    <div>
-      <PageHeading
-        eyebrow="DEMAND PLANNING"
-        title="7-day demand forecast"
-        sub="ARIMA predictions converted to equivalent base servings across menu sizes."
-        action={
-          <div className="select-wrap">
-            <CalendarDays size={16} />
-
-            <select
-              value={item}
-              onChange={(e) => setItem(e.target.value)}
-            >
-              <option value="ALL">
-                All menu items
-              </option>
-
-              {items.map((x) => (
-                <option key={x} value={x}>
-                  {x}
-                </option>
-              ))}
-            </select>
-          </div>
-        }
-      />
-
-      <div className="dashboard-grid">
-
-        {/* DEMAND CURVE */}
-        <section className="card wide chart-card">
-          <div className="card-head">
-            <div>
-              <h2>Demand curve</h2>
-              <p>Expected units by day</p>
-            </div>
-          </div>
-
-          <div className="chart-wrap tall">
-            {chartRows.length ? (
-              <ResponsiveContainer
-                width="100%"
-                height="100%"
-              >
-                <LineChart
-                  data={chartRows}
-                  margin={{
-                    top: 10,
-                    right: 8,
-                    left: -22,
-                    bottom: 0
-                  }}
-                >
-                  <CartesianGrid
-                    vertical={false}
-                    strokeDasharray="4 5"
-                    stroke={chartGridColor}
-                  />
-
-                  <XAxis
-                    dataKey="date"
-                    tickLine={false}
-                    axisLine={false}
-                    tick={{ fill: chartTickColor }}
-                  />
-
-                  <YAxis
-                    tickLine={false}
-                    axisLine={false}
-                    tick={{ fill: chartTickColor }}
-                  />
-
-                  <Tooltip contentStyle={chartTooltipStyle} labelStyle={{ color: chartTickColor }} />
-
-                  <Line
-                    type="monotone"
-                    dataKey="demand"
-                    strokeWidth={3}
-                    stroke="#8fc194"
-                    dot={{ r: 4, fill: "#8fc194" }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            ) : (
-              <Empty
-                text={
-                  loading
-                    ? "Loading..."
-                    : "No forecast data"
-                }
-              />
-            )}
-          </div>
-        </section>
-
-
-        {/* DEMAND LEADERS */}
-        <section className="card">
-          <div className="card-head">
-            <div>
-              <h2>Demand leaders</h2>
-              <p>7-day total</p>
-            </div>
-          </div>
-
-          {top.map((x, i) => (
-            <div
-              className="rank-row"
-              key={x.item}
-            >
-              <span>{i + 1}</span>
-
-              <b>{x.item}</b>
-
-              <strong>
-                {num(x.demand, 0)}
-              </strong>
-            </div>
-          ))}
-        </section>
-
-        {/* MODEL ACCURACY */}
-        <section className="card wide">
-          <div className="card-head">
-            <div>
-              <h2>Model accuracy</h2>
-              <p>{accuracy?.overall?.holdout_days || 14}-day backtest against actual sales</p>
-            </div>
-            <span className="mini-label"><Gauge size={13}/> Backtest</span>
-          </div>
-
-          <div className="waste-metrics" style={{margin:"14px 0 6px"}}>
-            <div><span>Accuracy</span><b>{accuracy?.overall?.accuracy_pct != null ? `${num(accuracy.overall.accuracy_pct,1)}%` : "—"}</b></div>
-            <div><span>MAPE</span><b>{accuracy?.overall?.mape != null ? `${num(accuracy.overall.mape,1)}%` : "—"}</b></div>
-            <div><span>Items scored</span><b>{accuracy?.overall?.items_scored ?? 0}/{accuracy?.overall?.items_total ?? 0}</b></div>
-          </div>
-
-          {(accuracy?.items || []).slice(0, 8).map((x, i) => (
-            <div className="rank-row" key={x.item}>
-              <span>{i + 1}</span>
-              <b>{x.item}</b>
-              <strong>{x.accuracy_pct != null ? `${num(x.accuracy_pct,0)}%` : "n/a"}</strong>
-            </div>
-          ))}
-          {!accuracy?.items?.length && <Empty text={loading ? "Loading…" : "No accuracy data"}/>}
-        </section>
-
-      </div>
-
-
-      {/* DAILY FORECAST TABLE */}
-      <section className="card table-card">
-
-        <TableTop
-          title="Daily forecast records"
-          count={shown.length}
-        />
-
-        <div className="table-scroll">
-
-          {shown.length ? (
-            <table>
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Menu item</th>
-                  <th>Forecast quantity</th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {shown.map((x, i) => (
-                  <tr key={i}>
-                    <td>
-                      {shortDate(x.date)}
-                    </td>
-
-                    <td>
-                      <b>{x.item}</b>
-                    </td>
-
-                    <td className="order-num">
-                      {num(
-                        x.forecast_quantity,
-                        2
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <Empty
-              text={
-                loading
-                  ? "Loading forecast..."
-                  : "No forecast records"
-              }
-            />
-          )}
-
-        </div>
-
-      </section>
-
-    </div>
-  );
+function dayLabel(date) {
+  const d = new Date(date);
+  return {
+    weekday: d.toLocaleDateString("en-IN", { weekday: "short" }),
+    day: d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }),
+    weekend: d.getDay() === 0 || d.getDay() === 6
+  };
 }
 
-function Orders({ rows, loading }) {
-  const [checked, setChecked] = useState({});
-  const doneCount = rows.filter((_, i) => checked[i]).length;
+function Forecast({ rows, accuracy, recentAccuracy, loading }) {
+  const [item, setItem] = useState("ALL");
 
-  function toggle(i) {
-    setChecked(prev => ({ ...prev, [i]: !prev[i] }));
+  const dates = useMemo(() => [...new Set(rows.map(x => x.date))].sort(), [rows]);
+
+  // One row per menu item with its 7 daily values, busiest first
+  const table = useMemo(() => {
+    const byItem = {};
+    rows.forEach(x => {
+      const r = byItem[x.item] || (byItem[x.item] = { item: x.item, days: {}, total: 0 });
+      const q = Number(x.forecast_quantity || 0);
+      r.days[x.date] = q;
+      r.total += q;
+    });
+    return Object.values(byItem).sort((a, b) => b.total - a.total);
+  }, [rows]);
+
+  const items = table.map(r => r.item);
+  const selected = item === "ALL" ? table : table.filter(r => r.item === item);
+
+  const daily = dates.map(date => {
+    const l = dayLabel(date);
+    return {
+      date,
+      label: `${l.weekday} ${l.day.split(" ")[0]}`,
+      weekend: l.weekend,
+      demand: Number(selected.reduce((sum, r) => sum + (r.days[date] || 0), 0).toFixed(1))
+    };
+  });
+
+  const total = daily.reduce((s, d) => s + d.demand, 0);
+  const peak = daily.reduce((best, d) => (!best || d.demand > best.demand ? d : best), null);
+  const weekdayAvg = (() => {
+    const wd = daily.filter(d => !d.weekend);
+    return wd.length ? wd.reduce((s, d) => s + d.demand, 0) / wd.length : 0;
+  })();
+  const weekendAvg = (() => {
+    const we = daily.filter(d => d.weekend);
+    return we.length ? we.reduce((s, d) => s + d.demand, 0) / we.length : 0;
+  })();
+
+  const top = table.slice(0, 8);
+  const maxTop = Math.max(...top.map(r => r.total), 1);
+  const ov = accuracy?.overall || {};
+  const bestItems = (accuracy?.items || []).filter(x => x.accuracy_pct != null).slice(0, 5);
+  const range = dates.length ? `${dayLabel(dates[0]).day} – ${dayLabel(dates[dates.length - 1]).day}` : "";
+
+  return <div>
+    <PageHeading
+      eyebrow="DEMAND PLANNING"
+      title="7-day demand forecast"
+      sub={range ? `${range} · calendar-aware ARIMA, in base servings across menu sizes` : "Calendar-aware ARIMA, in base servings across menu sizes"}
+      action={
+        <div className="select-wrap">
+          <UtensilsCrossed size={16}/>
+          <select value={item} onChange={e => setItem(e.target.value)} aria-label="Menu item">
+            <option value="ALL">All menu items</option>
+            {items.map(x => <option key={x} value={x}>{x}</option>)}
+          </select>
+        </div>
+      }
+    />
+
+    <div className="kpi-grid">
+      <KPI icon={TrendingUp} label={item === "ALL" ? "Expected demand" : item} value={num(total, 0)} suffix="servings" tone="blue" trend={range || "Next 7 days"}/>
+      <KPI icon={Flame} label="Busiest day" value={peak ? peak.label : "—"} suffix={peak ? `${num(peak.demand, 0)} servings` : ""} tone="amber" trend={peak?.weekend ? "Weekend rush" : "Weekday"}/>
+      <KPI icon={CalendarDays} label="Weekend vs weekday" value={weekdayAvg ? `${num(weekendAvg / weekdayAvg, 2)}×` : "—"} suffix="" tone="green" trend={`${num(weekdayAvg, 0)} on an average weekday`}/>
+      <AccuracyKPI accuracy={ov}/>
+    </div>
+
+    <div className="forecast-grid">
+      <section className="card">
+        <div className="card-head">
+          <div><h2>Daily demand</h2><p>{item === "ALL" ? "All menu items" : item} · weekends highlighted</p></div>
+          <div className="legend-chips">
+            <span className="legend-chip actual"><i/> Weekday</span>
+            <span className="legend-chip weekend"><i/> Weekend</span>
+          </div>
+        </div>
+        <div className="chart-wrap tall">
+          {daily.length ? <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={daily} margin={{ top: 18, right: 8, left: -22, bottom: 0 }}>
+              <CartesianGrid vertical={false} strokeDasharray="4 5" stroke={chartGridColor}/>
+              <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fill: chartTickColor, fontSize: 11 }}/>
+              <YAxis tickLine={false} axisLine={false} tick={{ fill: chartTickColor, fontSize: 11 }}/>
+              <Tooltip cursor={{ fill: "var(--track)" }} contentStyle={chartTooltipStyle} labelStyle={{ color: chartTickColor }} formatter={v => [num(v, 1), "Servings"]}/>
+              <Bar dataKey="demand" radius={[8, 8, 0, 0]} maxBarSize={48} label={{ position: "top", fill: chartTickColor, fontSize: 10, formatter: v => num(v, 0) }}>
+                {daily.map(d => <Cell key={d.date} fill={d.weekend ? "#5fc3dd" : "#8fc194"}/>)}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer> : <Empty text={loading ? "Loading…" : "No forecast data"}/>}
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <div><h2>Top items</h2><p>7-day total · click to filter</p></div>
+          {item !== "ALL" && <button className="text-btn" onClick={() => setItem("ALL")}>Show all</button>}
+        </div>
+        <div className="bars">
+          {top.map(r => (
+            <button key={r.item} className={item === r.item ? "bar-row bar-btn active" : "bar-row bar-btn"} onClick={() => setItem(item === r.item ? "ALL" : r.item)}>
+              <span>{r.item}</span>
+              <div className="bar-track"><div className="bar-fill" style={{ width: `${r.total / maxTop * 100}%` }}/></div>
+              <b>{num(r.total, 0)}</b>
+            </button>
+          ))}
+          {!top.length && <Empty text={loading ? "Loading…" : "No forecast data"}/>}
+        </div>
+      </section>
+    </div>
+
+    <section className="card accuracy-card">
+      <div className="card-head">
+        <div><h2>How accurate is the model?</h2><p>The last {ov.holdout_days || 15} days were held back and predicted from earlier data. The chart shows the last 7 of those days.</p></div>
+        <span className="mini-label"><Gauge size={13}/> Backtest</span>
+      </div>
+      <div className="accuracy-body">
+        <div>
+          <div className="legend-chips">
+            <span className="legend-chip actual"><i/> Actual</span>
+            <span className="legend-chip predicted"><i/> Predicted</span>
+          </div>
+          <div className="chart-wrap">{recentAccuracy.length ? <ResponsiveContainer width="100%" height="100%"><AreaChart data={recentAccuracy} margin={{top:10,right:8,left:-22,bottom:0}}><defs><linearGradient id="recentActualFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#8fc194" stopOpacity={0.3}/><stop offset="100%" stopColor="#8fc194" stopOpacity={0}/></linearGradient></defs><CartesianGrid vertical={false} strokeDasharray="4 5" stroke={chartGridColor}/><XAxis dataKey="date" tickLine={false} axisLine={false} tick={{fill:chartTickColor, fontSize: 11}}/><YAxis tickLine={false} axisLine={false} tick={{fill:chartTickColor, fontSize: 11}} domain={["auto","auto"]}/><Tooltip contentStyle={chartTooltipStyle} labelStyle={{color:chartTickColor}}/><Area type="monotone" dataKey="actual" name="Actual" strokeWidth={2.5} fill="url(#recentActualFill)" stroke="#8fc194"/><Area type="monotone" dataKey="predicted" name="Predicted" strokeWidth={2} strokeDasharray="5 4" fill="none" stroke="#5fc3dd"/>{festivalLines(recentAccuracy)}</AreaChart></ResponsiveContainer> : <Empty text={loading ? "Loading backtest…" : "Not enough sales history for a backtest"}/>}</div>
+        </div>
+        <div className="accuracy-side">
+          <div className="accuracy-stats">
+            <div><span>Accuracy</span><b>{ov.accuracy_pct != null ? `${num(ov.accuracy_pct, 1)}%` : "—"}</b></div>
+            <div><span>Error (MAPE)</span><b>{ov.mape != null ? `${num(ov.mape, 1)}%` : "—"}</b></div>
+            <div><span>Items scored</span><b>{ov.items_scored ?? 0}/{ov.items_total ?? 0}</b></div>
+          </div>
+          {ov.festival_uplift > 1 && (
+            <div className="accuracy-note"><Sparkles size={14}/><span>Festival-aware: expects about <b>+{num((ov.festival_uplift - 1) * 100, 0)}%</b> on festival days, learned from {ov.festivals_learned_from?.length || 0} past festivals.</span></div>
+          )}
+          <span className="eyebrow">MOST ACCURATE ITEMS</span>
+          {bestItems.map((x, i) => (
+            <div className="rank-row" key={x.item}><span>{i + 1}</span><b>{x.item}</b><strong>{num(x.accuracy_pct, 0)}%</strong></div>
+          ))}
+          {!bestItems.length && <Empty text={loading ? "Loading…" : "No accuracy data"}/>}
+        </div>
+      </div>
+    </section>
+
+    <section className="card table-card">
+      <TableTop title="Forecast by item and day" count={selected.length}/>
+      <div className="table-scroll">
+        {selected.length ? <table className="forecast-table">
+          <thead><tr>
+            <th>Menu item</th>
+            {dates.map(d => { const l = dayLabel(d); return <th key={d} className={l.weekend ? "num weekend" : "num"}>{l.weekday}<small>{l.day}</small></th>; })}
+            <th className="num">7-day total</th>
+          </tr></thead>
+          <tbody>
+            {selected.map(r => (
+              <tr key={r.item}>
+                <td><b>{r.item}</b></td>
+                {dates.map(d => <td key={d} className={dayLabel(d).weekend ? "num weekend" : "num"}>{num(r.days[d] || 0, 1)}</td>)}
+                <td className="num order-num">{num(r.total, 1)}</td>
+              </tr>
+            ))}
+          </tbody>
+          {item === "ALL" && <tfoot><tr>
+            <td><b>All items</b></td>
+            {daily.map(d => <td key={d.date} className={d.weekend ? "num weekend" : "num"}><b>{num(d.demand, 0)}</b></td>)}
+            <td className="num order-num">{num(total, 0)}</td>
+          </tr></tfoot>}
+        </table> : <Empty text={loading ? "Loading forecast…" : "No forecast records"}/>}
+      </div>
+    </section>
+  </div>
+}
+
+function orderQty(value, unit) {
+  return `${Number(value).toLocaleString("en-IN", { maximumFractionDigits: 2 })} ${unit}`;
+}
+
+function dateTime(iso) {
+  if (!iso) return "—";
+  return new Date(iso).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+function Orders({ info, purchaseOrders, loading, onChanged, navigate }) {
+  const rows = info.orders || [];
+  // Per-ingredient draft edits: { [ingredient]: { qty, removed } }
+  const [draft, setDraft] = useState({});
+  const [reviewing, setReviewing] = useState(false);
+  const [busy, setBusy] = useState("");
+  const [message, setMessage] = useState(null);
+
+  const lines = rows.map(x => {
+    const d = draft[x.Ingredient] || {};
+    return { ...x, qty: d.qty ?? String(x.Order_Quantity), removed: !!d.removed };
+  });
+  const included = lines.filter(l => !l.removed);
+  const removed = lines.filter(l => l.removed);
+  const invalid = included.some(l => !(Number(l.qty) > 0));
+
+  const supplier = info.supplier || {};
+  const threshold = Number(info.threshold_units || 10);
+  const shortfall = Number(info.shortfall_units || 0);
+  const progress = Math.min(100, (shortfall / threshold) * 100);
+  const openOrders = purchaseOrders.filter(o => o.status === "sent");
+  const pastOrders = purchaseOrders.filter(o => o.status !== "sent").slice(0, 10);
+
+  function edit(ingredient, patch) {
+    setDraft(prev => ({ ...prev, [ingredient]: { ...prev[ingredient], ...patch } }));
   }
 
-  function buyLabel(x) {
-    return Number(x.Suggested_Order) > 0 ? `+${formatQty(x.Suggested_Order, x.Unit)}` : "Restock";
+  async function post(path, body) {
+    const r = await apiFetch(path, { method: "POST", body: body ? JSON.stringify(body) : undefined });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || `${r.status} ${r.statusText}`);
+    return data;
+  }
+
+  async function send() {
+    setBusy("send");
+    setMessage(null);
+    try {
+      const order = await post("/api/purchase-orders", {
+        lines: included.map(l => ({ ingredient: l.Ingredient, quantity: Number(l.qty) }))
+      });
+      setReviewing(false);
+      setDraft({});
+      setMessage({ tone: "success", title: `Order ${order.id} sent`, text: `Emailed to ${order.supplier.email}. Mark it delivered when the stock arrives.` });
+      await onChanged();
+    } catch (e) {
+      setReviewing(false);
+      setMessage({ tone: "error", text: e.message });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function act(order, action) {
+    const prompt = action === "delivered"
+      ? `Mark ${order.id} as delivered? The ordered quantities will be added to your stock.`
+      : `Cancel ${order.id}? Its items go back on the to-be-ordered list. The supplier is not emailed, so let them know yourself.`;
+    if (!window.confirm(prompt)) return;
+    setBusy(order.id);
+    setMessage(null);
+    try {
+      await post(`/api/purchase-orders/${order.id}/${action === "delivered" ? "delivered" : "cancel"}`);
+      setMessage({ tone: "success", title: action === "delivered" ? `${order.id} delivered` : `${order.id} cancelled`, text: action === "delivered" ? "Stock updated." : "Items are back on the list." });
+      await onChanged();
+    } catch (e) {
+      setMessage({ tone: "error", text: e.message });
+    } finally {
+      setBusy("");
+    }
   }
 
   return <div>
     <PageHeading
       eyebrow="PROCUREMENT"
-      title="Grocery list"
-      sub="Every low or critical ingredient, ready to check off as you shop."
-      action={<button className="secondary" onClick={() => setChecked({})}><RefreshCw size={16}/> Reset list</button>}
+      title="Purchase orders"
+      sub="Items below their maintained level collect here. Once they reach your threshold, review the order and email it to your supplier."
+      action={<button className="primary" disabled={!included.length || invalid || !supplier.email || !!busy} onClick={() => setReviewing(true)}>
+        <Mail size={16}/> {info.ready_to_order ? "Review & send order" : "Order now"}
+      </button>}
     />
-    <div className="notice"><Zap size={18}/><div><b>Smart reorder logic</b><span>Lead time and safety stock (tune them in Settings) are built into the recommended quantities.</span></div></div>
+
+    {message && (message.tone === "error"
+      ? <div className="error-banner"><AlertTriangle size={18}/><span>{message.text}</span><button onClick={() => setMessage(null)}><X size={14}/></button></div>
+      : <div className="success-banner"><CheckCircle2 size={18}/><div><b>{message.title}</b><span>{message.text}</span></div><button onClick={() => setMessage(null)}><X size={14}/></button></div>)}
+
+    {!supplier.email && (
+      <div className="warn-banner"><AlertTriangle size={18}/><div><b>No supplier email yet</b><span>Add your supplier in Settings so orders can be emailed.</span></div><button onClick={() => navigate("settings")}>Settings</button></div>
+    )}
+
+    <section className={info.ready_to_order ? "card po-threshold ready" : "card po-threshold"}>
+      <div className="po-threshold-head">
+        <div>
+          <span className="eyebrow">{info.ready_to_order ? "ORDER READY" : "BUILDING UP"}</span>
+          <h2>{num(shortfall, 2)} of {num(threshold, 1)} units below maintained level</h2>
+          <p>{info.ready_to_order
+            ? `Threshold reached. Review the draft and send it to ${supplier.name || supplier.email || "your supplier"}.`
+            : "Counted in kg, litres and pieces. You can still order early, e.g. for critical items."}</p>
+        </div>
+        {supplier.email && <div className="po-supplier"><Store size={15}/><div><b>{supplier.name || "Supplier"}</b><span>{supplier.email}</span></div></div>}
+      </div>
+      <div className="po-bar"><div style={{ width: `${progress}%` }}/></div>
+    </section>
 
     <section className="card table-card">
-      <TableTop title={`Grocery list · ${doneCount} of ${rows.length} bought`} count={rows.length}/>
-
-      <div className="table-scroll desktop-table">
-        <table><thead><tr><th></th><th>Ingredient</th><th>Current</th><th>7-day demand</th><th>Coverage</th><th>Status</th><th>Buy</th></tr></thead><tbody>
-          {rows.map((x, i) => (
-            <tr key={i} className={checked[i] ? "row-done" : ""}>
-              <td><input type="checkbox" checked={!!checked[i]} onChange={() => toggle(i)}/></td>
-              <td><b>{x.Ingredient}</b></td>
-              <td>{formatQty(x.Current_Inventory, x.Unit)}</td>
-              <td>{formatQty(x.Forecast_7_Day_Demand, x.Unit)}</td>
-              <td>{x.Days_of_Stock >= 900 ? "∞" : `${num(x.Days_of_Stock)} days`}</td>
-              <td><StatusPill status={x.Status}/></td>
-              <td><strong className="suggested">{buyLabel(x)}</strong></td>
-            </tr>
-          ))}
-        </tbody></table>
-      </div>
-
-      <div className="mobile-cards">
-        {rows.map((x, i) => (
-          <label className={checked[i] ? "todo-card done" : "todo-card"} key={i}>
-            <input type="checkbox" checked={!!checked[i]} onChange={() => toggle(i)}/>
-            <div className="todo-card-body">
-              <div className="todo-card-top"><b>{x.Ingredient}</b><StatusPill status={x.Status}/></div>
-              <span>{formatQty(x.Current_Inventory, x.Unit)} left · {x.Days_of_Stock >= 900 ? "∞" : `${num(x.Days_of_Stock)}d`} coverage</span>
-              <strong className="suggested">{buyLabel(x)}</strong>
+      <TableTop title={`To be ordered · ${included.length} in draft`} count={rows.length}/>
+      <div className="po-lines">
+        {included.map(l => (
+          <div className={l.Status === "CRITICAL" ? "po-line critical" : "po-line"} key={l.Ingredient}>
+            <div className="po-line-info">
+              <div><b>{l.Ingredient}</b><StatusPill status={l.Status}/></div>
+              <span>{formatQty(l.Current_Inventory, l.Unit)} left · {l.Days_of_Stock >= 900 ? "∞" : `${num(l.Days_of_Stock)} days`} coverage · suggested {orderQty(l.Order_Quantity, l.Order_Unit)}</span>
             </div>
-          </label>
+            <label className="po-qty">
+              <input type="number" min="0" step={l.Order_Unit === "kg" || l.Order_Unit === "L" ? "0.1" : "1"} value={l.qty}
+                onChange={e => edit(l.Ingredient, { qty: e.target.value })} aria-label={`${l.Ingredient} quantity`}/>
+              <span>{l.Order_Unit}</span>
+            </label>
+            <button className="icon-btn po-remove" title="Remove from this order" onClick={() => edit(l.Ingredient, { removed: true })}><Trash2 size={15}/></button>
+          </div>
         ))}
+        {!rows.length && <Empty text={loading ? "Loading orders…" : "Nothing below its maintained level right now."}/>}
+        {!!rows.length && !included.length && <Empty text="Every item has been removed from this order."/>}
       </div>
-
-      {!rows.length && <Empty text={loading ? "Loading orders…" : "Nothing low or critical right now — nice work."}/>}
+      {!!removed.length && (
+        <div className="po-removed">
+          <span>Removed from this order (they stay on the list):</span>
+          {removed.map(l => (
+            <button key={l.Ingredient} className="legend-chip" onClick={() => edit(l.Ingredient, { removed: false })}><Plus size={12}/> {l.Ingredient}</button>
+          ))}
+        </div>
+      )}
     </section>
+
+    <section className="card table-card">
+      <TableTop title="On order · awaiting delivery" count={openOrders.length}/>
+      <div className="po-lines">
+        {openOrders.map(o => (
+          <div className="po-order" key={o.id}>
+            <div className="po-order-head">
+              <div><b>{o.id}</b><span>Sent {dateTime(o.sent_at)} to {o.supplier.email}</span></div>
+              <div className="po-order-actions">
+                <button className="secondary" disabled={!!busy} onClick={() => act(o, "cancel")}><X size={14}/> Cancel</button>
+                <button className="primary" disabled={!!busy} onClick={() => act(o, "delivered")}><CheckCircle2 size={14}/> Mark delivered</button>
+              </div>
+            </div>
+            <div className="po-order-items">
+              {o.lines.map(l => <span key={l.ingredient} className={l.critical ? "critical" : ""}>{l.ingredient} · {orderQty(l.order_quantity, l.order_unit)}{l.critical ? " · URGENT" : ""}</span>)}
+            </div>
+          </div>
+        ))}
+        {!openOrders.length && <Empty text="No orders waiting for delivery."/>}
+      </div>
+    </section>
+
+    {!!pastOrders.length && (
+      <section className="card table-card">
+        <TableTop title="Recent orders" count={pastOrders.length}/>
+        <div className="po-lines">
+          {pastOrders.map(o => (
+            <div className="po-order past" key={o.id}>
+              <div className="po-order-head">
+                <div><b>{o.id}</b><span>Sent {dateTime(o.sent_at)} · {o.lines.length} item{o.lines.length > 1 ? "s" : ""}</span></div>
+                <span className={`pill ${o.status === "delivered" ? "normal" : "overstocked"}`}>{o.status.toUpperCase()}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    )}
+
+    {reviewing && (
+      <div className="po-modal-overlay" onClick={() => busy || setReviewing(false)}>
+        <div className="po-modal card" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+          <span className="eyebrow">CONFIRM ORDER</span>
+          <h2>Send {included.length} item{included.length > 1 ? "s" : ""} to {supplier.name || supplier.email}?</h2>
+          <p>An email goes to <b>{supplier.email}</b>. These items then move to "On order" until you mark them delivered.</p>
+          <div className="po-modal-list">
+            {included.map(l => (
+              <div key={l.Ingredient}>
+                <span>{l.Ingredient}{l.Status === "CRITICAL" && <em> URGENT</em>}</span>
+                <b>{orderQty(Number(l.qty), l.Order_Unit)}</b>
+              </div>
+            ))}
+          </div>
+          <div className="po-modal-actions">
+            <button className="secondary" disabled={busy === "send"} onClick={() => setReviewing(false)}>Back to edit</button>
+            <button className="primary" disabled={busy === "send"} onClick={send}><Mail size={15}/> {busy === "send" ? "Sending…" : "Send to supplier"}</button>
+          </div>
+        </div>
+      </div>
+    )}
   </div>
 }
 
-function usedInLabel(usedIn) {
-  const list = usedIn || [];
-  if (!list.length) return null;
-  const shown = list.slice(0, 4);
-  const extra = list.length - shown.length;
-  return [...shown, ...(extra > 0 ? [`+${extra} more`] : [])];
-}
-
 const DISPOSAL = {
-  GARDENING: { label: "Gardening", icon: Sprout, cls: "garden" },
-  DONATE: { label: "Donate", icon: HandHeart, cls: "donate" }
+  GARDENING: { label: "Compost", icon: Sprout, cls: "garden", guide: "Peels, trimmings and spoiled vegetables go to compost and are used as garden manure." },
+  DONATE: { label: "Donate", icon: HandHeart, cls: "donate", guide: "Safe, unspoiled dairy and processed items go to a food bank or NGO before expiry. Never compost these." }
 };
 
 function DisposalTag({ route }) {
@@ -1210,16 +1310,125 @@ function DisposalTag({ route }) {
   return <span className={`disposal-tag ${d.cls}`}><Icon size={12}/> {d.label}</span>;
 }
 
+// g -> kg and ml -> L, so mixed ingredients can share one chart axis
+function toBulk(value, unit) {
+  const u = String(unit || "").toLowerCase();
+  return u === "g" || u === "ml" ? Number(value || 0) / 1000 : Number(value || 0);
+}
+
+const RISK_ORDER = { HIGH: 0, MEDIUM: 1 };
+
 function Waste({ rows, loading }) {
+  const [risk, setRisk] = useState("ALL");
   const [route, setRoute] = useState("ALL");
-  const high=rows.filter(x=>x.Waste_Risk==="HIGH").length, med=rows.filter(x=>x.Waste_Risk==="MEDIUM").length;
-  const garden=rows.filter(x=>x.Disposal_Route==="GARDENING").length, donate=rows.filter(x=>x.Disposal_Route==="DONATE").length;
-  const shown = route==="ALL" ? rows : rows.filter(x=>x.Disposal_Route===route);
-  return <div><PageHeading eyebrow="WASTE CONTROL" title="Waste prevention" sub="Prioritize excess perishable stock before it becomes food waste."/>
-    <div className="kpi-grid"><KPI icon={Flame} label="High risk" value={high} suffix="ingredients" tone="red" trend="Immediate action"/><KPI icon={Droplets} label="Medium risk" value={med} suffix="ingredients" tone="amber" trend="Monitor closely"/><KPI icon={Sprout} label="For gardening" value={garden} suffix="items" tone="green" trend="Compost scraps & spoilage"/><KPI icon={HandHeart} label="To donate" value={donate} suffix="items" tone="blue" trend="Give before expiry"/></div>
-    {rows.length>0 && <div className="disposal-filter">{[["ALL","All"],["GARDENING","Gardening"],["DONATE","Donate"]].map(([k,l])=><button key={k} className={route===k?"active":""} onClick={()=>setRoute(k)}>{l}</button>)}</div>}
-    <div className="waste-grid">{shown.map((x,i)=><section className={`card waste-card ${String(x.Waste_Risk).toLowerCase()}`} key={i}><div className="waste-card-head"><div className="signal"><Leaf size={17}/></div><div className="waste-card-tags"><DisposalTag route={x.Disposal_Route}/><StatusPill status={x.Waste_Risk}/></div></div><h2>{x.Ingredient}</h2><div className="waste-metrics"><div><span>Current stock</span><b>{formatQty(x.Current_Inventory, x.Unit)}</b></div><div><span>Expected usage</span><b>{formatQty(x.Expected_7_Day_Usage, x.Unit)}</b></div><div><span>Expected excess</span><b>{formatQty(x.Expected_Excess, x.Unit)}</b></div></div>{usedInLabel(x.Used_In) && <div className="used-in-row">{usedInLabel(x.Used_In).map((d,j)=><span className="mini-label" key={j}>{d}</span>)}</div>}<div className="suggestion"><Sparkles size={16}/><span>{x.Waste_Reduction_Suggestion}</span></div>{x.Disposal_Note && <div className={`disposal-note ${DISPOSAL[x.Disposal_Route]?.cls || ""}`}>{x.Disposal_Route==="GARDENING"?<Sprout size={16}/>:<HandHeart size={16}/>}<span>{x.Disposal_Note}</span></div>}</section>)}</div>
-    {!rows.length&&<div className="card"><Empty text={loading?"Loading waste analysis…":"No medium/high waste risks detected."}/></div>}
+
+  const sorted = [...rows].sort((a, b) =>
+    (RISK_ORDER[a.Waste_Risk] ?? 2) - (RISK_ORDER[b.Waste_Risk] ?? 2)
+    || toBulk(b.Expected_Excess, b.Unit) - toBulk(a.Expected_Excess, a.Unit)
+  );
+  const shown = sorted.filter(x => (risk === "ALL" || x.Waste_Risk === risk) && (route === "ALL" || x.Disposal_Route === route));
+
+  const count = (key, val) => rows.filter(x => x[key] === val).length;
+  const high = count("Waste_Risk", "HIGH"), med = count("Waste_Risk", "MEDIUM");
+  const excessTotal = rows.reduce((s, x) => s + toBulk(x.Expected_Excess, x.Unit), 0);
+  const stockTotal = rows.reduce((s, x) => s + toBulk(x.Current_Inventory, x.Unit), 0);
+
+  const chart = shown.map(x => ({
+    name: x.Ingredient,
+    used: Number(toBulk(x.Expected_7_Day_Usage, x.Unit).toFixed(2)),
+    excess: Number(toBulk(x.Expected_Excess, x.Unit).toFixed(2)),
+    unit: x.Unit === "ml" ? "L" : x.Unit === "g" ? "kg" : x.Unit
+  }));
+
+  const filters = (value, set, options) => (
+    <div className="segmented">
+      {options.map(([k, l, n]) => (
+        <button key={k} className={value === k ? "active" : ""} onClick={() => set(k)}>{l}{n != null && <small>{n}</small>}</button>
+      ))}
+    </div>
+  );
+
+  return <div>
+    <PageHeading eyebrow="WASTE CONTROL" title="Waste prevention" sub="Perishables with more stock than the next 7 days of forecast demand will use, and what to do about them."/>
+
+    <div className="kpi-grid">
+      <KPI icon={AlertTriangle} label="Ingredients at risk" value={rows.length} suffix="items" tone="red" trend={`${high} high · ${med} medium`}/>
+      <KPI icon={Package} label="Expected excess" value={num(excessTotal, 1)} suffix="kg / L" tone="amber" trend={stockTotal ? `${num(excessTotal / stockTotal * 100, 0)}% of their stock` : "Next 7 days"}/>
+      <KPI icon={Sprout} label="To compost" value={count("Disposal_Route", "GARDENING")} suffix="items" tone="green" trend="Garden manure"/>
+      <KPI icon={HandHeart} label="To donate" value={count("Disposal_Route", "DONATE")} suffix="items" tone="blue" trend="Food bank / NGO"/>
+    </div>
+
+    {rows.length > 0 && <>
+      <section className="card waste-overview">
+        <div className="card-head">
+          <div><h2>Stock vs. next 7 days of use</h2><p>Green is what the forecast will use, red is expected excess (kg / L)</p></div>
+          <div className="legend-chips">
+            <span className="legend-chip actual"><i/> Will be used</span>
+            <span className="legend-chip excess"><i/> Excess</span>
+          </div>
+        </div>
+        <div className="chart-wrap" style={{ height: Math.max(160, chart.length * 30 + 30) }}>
+          {chart.length ? <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={chart} layout="vertical" margin={{ top: 6, right: 16, left: 8, bottom: 0 }} barSize={14}>
+              <CartesianGrid horizontal={false} strokeDasharray="4 5" stroke={chartGridColor}/>
+              <XAxis type="number" tickLine={false} axisLine={false} tick={{ fill: chartTickColor, fontSize: 11 }}/>
+              <YAxis type="category" dataKey="name" width={92} tickLine={false} axisLine={false} tick={{ fill: chartTickColor, fontSize: 11 }}/>
+              <Tooltip cursor={{ fill: "var(--track)" }} contentStyle={chartTooltipStyle} labelStyle={{ color: chartTickColor }}
+                formatter={(v, n, p) => [`${num(v, 2)} ${p.payload.unit}`, n === "used" ? "Will be used" : "Excess"]}/>
+              <Bar dataKey="used" stackId="s" fill="#8fc194" radius={[4, 0, 0, 4]}/>
+              <Bar dataKey="excess" stackId="s" fill="#d9829f" radius={[0, 4, 4, 0]}/>
+            </BarChart>
+          </ResponsiveContainer> : <Empty text="Nothing matches these filters."/>}
+        </div>
+      </section>
+
+      <div className="waste-toolbar">
+        {filters(risk, setRisk, [["ALL", "All risks", rows.length], ["HIGH", "High", high], ["MEDIUM", "Medium", med]])}
+        {filters(route, setRoute, [["ALL", "Any route"], ["GARDENING", "Compost"], ["DONATE", "Donate"]])}
+      </div>
+    </>}
+
+    <div className="waste-grid">
+      {shown.map(x => {
+        const stock = Number(x.Current_Inventory || 0);
+        const usedPct = stock ? Math.min(100, Number(x.Expected_7_Day_Usage || 0) / stock * 100) : 0;
+        const dishes = x.Used_In || [];
+        return <section className={`card waste-card ${String(x.Waste_Risk).toLowerCase()}`} key={x.Ingredient}>
+          <div className="waste-card-head">
+            <h2>{x.Ingredient}</h2>
+            <div className="waste-card-tags"><DisposalTag route={x.Disposal_Route}/><StatusPill status={x.Waste_Risk}/></div>
+          </div>
+
+          <div className="waste-usage">
+            <div className="waste-usage-bar"><div style={{ width: `${usedPct}%` }}/></div>
+            <div className="waste-usage-legend">
+              <span><b>{formatQty(x.Expected_7_Day_Usage, x.Unit)}</b> used of {formatQty(stock, x.Unit)}</span>
+              <span className="excess"><b>{formatQty(x.Expected_Excess, x.Unit)}</b> excess · {num(100 - usedPct, 0)}%</span>
+            </div>
+          </div>
+
+          <div className="suggestion"><Sparkles size={15}/><span>{x.Waste_Reduction_Suggestion}</span></div>
+
+          {dishes.length > 0 && <div className="waste-dishes">
+            <span>Push these dishes</span>
+            <div>
+              {dishes.slice(0, 4).map(d => <span className="mini-label" key={d}>{d}</span>)}
+              {dishes.length > 4 && <span className="mini-label more" title={dishes.slice(4).join(", ")}>+{dishes.length - 4} more</span>}
+            </div>
+          </div>}
+        </section>;
+      })}
+    </div>
+
+    {rows.length > 0 && !shown.length && <div className="card"><Empty text="Nothing matches these filters."/></div>}
+    {!rows.length && <div className="card"><Empty text={loading ? "Loading waste analysis…" : "No medium or high waste risks right now."}/></div>}
+
+    {rows.length > 0 && <div className="disposal-guide">
+      {Object.entries(DISPOSAL).map(([k, d]) => {
+        const Icon = d.icon;
+        return <div key={k} className={`disposal-note ${d.cls}`}><Icon size={16}/><span><b>{d.label}:</b> {d.guide}</span></div>;
+      })}
+    </div>}
   </div>
 }
 
@@ -1238,12 +1447,33 @@ const DATASETS = [
   }
 ];
 
-function DataUpload({ status, onUploaded }) {
-  return <div>
-    <PageHeading eyebrow="DATA" title="Upload your data" sub="Upload CSV or Excel files. The forecast, inventory status and waste analysis recalculate as soon as a file is uploaded."/>
-    <div className="notice"><Sparkles size={18}/><div><b>Not sure about the format?</b><span>Download a template, fill it in with your own data, and upload it back. Column names are not case-sensitive.</span></div></div>
-    <div className="upload-grid">
-      {DATASETS.map(d => <UploadCard key={d.kind} {...d} status={status[d.kind]} onUploaded={onUploaded}/>)}
+function DataUploadModal({ status, onUploaded, onClose, welcome }) {
+  useEffect(() => {
+    const onKey = e => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const done = DATASETS.filter(d => status[d.kind]?.uploaded).length;
+
+  return <div className="modal-overlay" onClick={onClose}>
+    <div className="modal upload-modal card" role="dialog" aria-modal="true" aria-label="Upload your data" onClick={e => e.stopPropagation()}>
+      <div className="modal-head">
+        <div>
+          <span className="eyebrow">{welcome ? "WELCOME TO DINETRACK" : "DATA"}</span>
+          <h2>{welcome ? "Let's set up your restaurant" : "Upload your data"}</h2>
+          <p>Upload CSV or Excel files. Forecasts, inventory status and waste analysis recalculate as soon as a file is uploaded. {done}/{DATASETS.length} uploaded.</p>
+        </div>
+        <button className="icon-btn" onClick={onClose} aria-label="Close"><X size={16}/></button>
+      </div>
+      <div className="notice"><Sparkles size={18}/><div><b>Not sure about the format?</b><span>Download a template, fill it in with your own data, and upload it back. Column names are not case-sensitive.</span></div></div>
+      <div className="upload-grid">
+        {DATASETS.map(d => <UploadCard key={d.kind} {...d} status={status[d.kind]} onUploaded={onUploaded}/>)}
+      </div>
+      <div className="modal-actions">
+        <span>You can reopen this any time from <b>Settings → Your data</b>.</span>
+        <button className="secondary" onClick={onClose}>{done === DATASETS.length ? "Done" : "I'll do this later"}</button>
+      </div>
     </div>
   </div>
 }
@@ -1318,7 +1548,7 @@ function UploadCard({ kind, icon: Icon, title, desc, status, onUploaded }) {
   </section>
 }
 
-function SettingsPage({ settings, onSave, saving, error }) {
+function SettingsPage({ settings, onSave, saving, error, canUpload, onOpenUpload }) {
   const [form, setForm] = useState(settings);
   const [saved, setSaved] = useState(false);
 
@@ -1343,6 +1573,13 @@ function SettingsPage({ settings, onSave, saving, error }) {
 
     {error && <div className="error-banner"><AlertTriangle size={18}/><span>{error}</span></div>}
     {saved && <div className="success-banner"><CheckCircle2 size={18}/><div><b>Settings saved</b><span>Dashboard recalculated with the new values.</span></div></div>}
+
+    {canUpload && (
+      <section className="card settings-data">
+        <div><Upload size={18}/><div><b>Your data</b><span>Upload or replace your menu, kitchen stock and sales history.</span></div></div>
+        <button className="secondary" type="button" onClick={onOpenUpload}><Upload size={15}/> Upload data</button>
+      </section>
+    )}
 
     <form className="card settings-form" onSubmit={submit}>
       <div className="field">
@@ -1374,6 +1611,22 @@ function SettingsPage({ settings, onSave, saving, error }) {
         <div className="field">
           <label>Normal at or below</label>
           <input type="number" min="0" step="0.5" value={form.normal_days} onChange={e => set("normal_days", Number(e.target.value))}/>
+        </div>
+      </div>
+
+      <span className="eyebrow field-label">SUPPLIER &amp; ORDERING</span>
+      <div className="field-grid three">
+        <div className="field">
+          <label>Supplier name</label>
+          <input value={form.supplier_name || ""} placeholder="e.g. Sharma Traders" onChange={e => set("supplier_name", e.target.value)}/>
+        </div>
+        <div className="field">
+          <label>Supplier email</label>
+          <input type="email" value={form.supplier_email || ""} placeholder="orders@supplier.com" onChange={e => set("supplier_email", e.target.value)}/>
+        </div>
+        <div className="field">
+          <label>Order when shortfall reaches (kg / L / pcs)</label>
+          <input type="number" min="0.5" step="0.5" value={form.order_threshold_units ?? 10} onChange={e => set("order_threshold_units", Number(e.target.value))}/>
         </div>
       </div>
 

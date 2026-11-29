@@ -263,3 +263,152 @@ footer{display:flex;justify-content:space-between;padding:24px 2px 0;color:var(-
 .onboarding .primary{align-self:flex-start}
 @media (max-width:1100px){.upload-grid{grid-template-columns:1fr}}
 @media (max-width:820px){.onboarding .primary{align-self:stretch;justify-content:center}}
+
+/* Purchase orders */
+.po-threshold{margin-bottom:15px;display:flex;flex-direction:column;gap:14px}
+.po-threshold.ready{border-color:var(--primary);background:linear-gradient(0deg,var(--primary-soft),var(--primary-soft)),var(--surface)}
+.po-threshold-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+.po-threshold h2{font:800 18px "Manrope";margin:4px 0}
+.po-threshold p{margin:0;font-size:11px;color:var(--muted)}
+.po-supplier{display:flex;gap:8px;align-items:center;border:1px solid var(--line);background:var(--surface-2);border-radius:12px;padding:9px 12px;color:var(--muted);min-width:0}
+.po-supplier b{display:block;font-size:11px;color:var(--ink)}
+.po-supplier span{font-size:10px;overflow-wrap:anywhere}
+.po-bar{height:8px;background:var(--track);border-radius:20px;overflow:hidden}
+.po-bar>div{height:100%;background:linear-gradient(90deg,var(--primary),var(--primary-2));border-radius:20px;transition:width .3s}
+.table-card+.table-card{margin-top:15px}
+.po-lines{display:flex;flex-direction:column}
+.po-line{display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:center;padding:12px 19px;border-top:1px solid var(--line)}
+.po-line:first-child{border-top:0}
+.po-line.critical{box-shadow:inset 3px 0 0 var(--red)}
+.po-line-info{min-width:0}
+.po-line-info>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.po-line-info b{font-size:12px}
+.po-line-info>span{display:block;font-size:10px;color:var(--muted);margin-top:4px}
+.po-qty{display:flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--surface-2);border-radius:10px;padding:0 10px}
+.po-qty input{width:70px;border:0;background:transparent;color:var(--ink);padding:8px 0;font-size:13px;font-weight:700;outline:0;text-align:right}
+.po-qty span{font-size:11px;color:var(--muted);font-weight:700}
+.po-qty:focus-within{border-color:var(--primary)}
+.po-remove{color:var(--red-fg)}
+.po-removed{display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:12px 19px;border-top:1px solid var(--line);font-size:10px;color:var(--muted)}
+.po-removed .legend-chip{cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.po-order{padding:13px 19px;border-top:1px solid var(--line)}
+.po-order:first-child{border-top:0}
+.po-order-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.po-order-head b{display:block;font-size:12px}
+.po-order-head span:not(.pill){display:block;font-size:10px;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+.po-order-actions{display:flex;gap:8px;flex-shrink:0}
+.po-order-items{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.po-order-items span{font-size:10px;background:var(--surface-2);border:1px solid var(--line);border-radius:20px;padding:4px 9px;color:var(--ink)}
+.po-order-items span.critical{border-color:var(--red);color:var(--red-fg)}
+.po-modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);display:grid;place-items:center;z-index:60;padding:16px}
+.po-modal{width:min(460px,100%);max-height:calc(100vh - 32px);overflow:auto;display:flex;flex-direction:column;gap:10px}
+.po-modal h2{font:800 18px "Manrope";margin:0}
+.po-modal p{margin:0;font-size:11px;color:var(--muted)}
+.po-modal-list{border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.po-modal-list>div{display:flex;justify-content:space-between;gap:10px;padding:9px 12px;font-size:11px;border-top:1px solid var(--line)}
+.po-modal-list>div:first-child{border-top:0}
+.po-modal-list em{color:var(--red-fg);font-style:normal;font-weight:800;font-size:9px;margin-left:4px}
+.po-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
+@media (max-width:820px){
+  .po-threshold-head{flex-direction:column}
+  .po-line{grid-template-columns:1fr auto;padding:12px 14px}
+  .po-line-info{grid-column:1 / -1}
+  .po-order{padding:13px 14px}
+  .po-order-head{flex-direction:column;align-items:stretch}
+  .po-order-actions>button{flex:1;justify-content:center}
+  .po-modal-actions>button{flex:1;justify-content:center}
+}
+
+/* Generic modal (data upload) */
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;z-index:70;padding:16px}
+.modal{width:min(980px,100%);max-height:calc(100vh - 32px);overflow:auto;display:flex;flex-direction:column;gap:14px}
+.modal-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.modal-head h2{font:800 20px "Manrope";margin:4px 0}
+.modal-head p{margin:0;font-size:11px;color:var(--muted)}
+.upload-modal .notice{margin-bottom:0}
+.modal-actions{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:11px;color:var(--muted)}
+.settings-data{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:15px}
+.settings-data>div{display:flex;gap:10px;align-items:center;color:var(--primary-fg)}
+.settings-data b{display:block;font-size:12px;color:var(--ink)}
+.settings-data span{display:block;font-size:10px;color:var(--muted);margin-top:2px}
+@media (max-width:820px){
+  .modal-actions{flex-direction:column;align-items:stretch;text-align:center}
+  .modal-actions .secondary,.settings-data .secondary{justify-content:center}
+  .settings-data{flex-direction:column;align-items:stretch}
+}
+
+/* Demand forecast page */
+.forecast-grid{display:grid;grid-template-columns:1.6fr 1fr;gap:15px;margin-bottom:15px}
+.forecast-grid .chart-wrap.tall{height:270px}
+.legend-chip.weekend i{background:#5fc3dd}
+.bar-btn{background:none;border:0;padding:4px 6px;margin:0 -6px;border-radius:8px;color:inherit;text-align:left;cursor:pointer;font:inherit;font-size:10px}
+.bar-btn:hover{background:var(--surface-2)}
+.bar-btn.active{background:var(--primary-soft)}
+.bar-btn.active>span{color:var(--primary-fg);font-weight:800}
+.accuracy-card{margin-bottom:15px}
+.accuracy-body{display:grid;grid-template-columns:1.6fr 1fr;gap:22px;margin-top:14px}
+.accuracy-body .chart-wrap{height:230px}
+.accuracy-side{display:flex;flex-direction:column;gap:10px;min-width:0}
+.accuracy-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.accuracy-stats div{background:var(--surface-2);border-radius:10px;padding:10px}
+.accuracy-stats span{font-size:9px;color:var(--muted);display:block}
+.accuracy-stats b{font:800 16px "Manrope";display:block;margin-top:4px}
+.accuracy-note{display:flex;gap:8px;align-items:flex-start;background:var(--primary-soft);color:var(--primary-fg);border-radius:10px;padding:9px 10px;font-size:10px}
+.accuracy-note svg{flex-shrink:0;margin-top:1px}
+.accuracy-side .eyebrow{margin-top:4px}
+.forecast-table th.num,.forecast-table td.num{text-align:right;white-space:nowrap}
+.forecast-table th small{display:block;font-weight:600;text-transform:none;letter-spacing:0;margin-top:2px}
+.forecast-table th.weekend,.forecast-table td.weekend{background:rgba(95,195,221,.07)}
+.forecast-table tfoot td{border-top:2px solid var(--line);background:var(--surface-2)}
+.forecast-table tfoot td.weekend{background:rgba(95,195,221,.12)}
+.forecast-table td:first-child,.forecast-table th:first-child{position:sticky;left:0;background:var(--surface);z-index:1}
+.forecast-table th:first-child{background:var(--surface-2)}
+.forecast-table tfoot td:first-child{background:var(--surface-2)}
+@media (max-width:1100px){
+  .forecast-grid,.accuracy-body{grid-template-columns:1fr}
+}
+@media (max-width:520px){
+  .accuracy-stats b{font-size:14px}
+}
+
+/* Waste control page */
+.waste-overview{margin-bottom:15px}
+.waste-overview .chart-wrap{margin-top:12px}
+.legend-chip.excess i{background:#d9829f}
+.waste-toolbar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-bottom:14px}
+.segmented{display:inline-flex;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:3px;gap:2px}
+.segmented button{border:0;background:transparent;color:var(--muted);font-size:11px;font-weight:800;border-radius:9px;padding:7px 12px;cursor:pointer;display:flex;align-items:center;gap:6px}
+.segmented button small{font-size:9px;background:var(--track);border-radius:10px;padding:1px 6px}
+.segmented button.active{background:var(--primary-soft);color:var(--primary-fg)}
+.waste-grid{grid-template-columns:repeat(3,1fr)}
+.waste-card{display:flex;flex-direction:column;gap:12px}
+.waste-card-head{align-items:flex-start;gap:10px}
+.waste-card h2{margin:0;font-size:16px}
+.waste-card-tags{flex-shrink:0}
+.waste-usage-bar{height:8px;border-radius:20px;background:#d9829f;overflow:hidden}
+.waste-usage-bar>div{height:100%;background:#8fc194}
+.waste-usage-legend{display:flex;justify-content:space-between;gap:8px;margin-top:7px;font-size:10px;color:var(--muted)}
+.waste-usage-legend b{color:var(--ink)}
+.waste-usage-legend .excess,.waste-usage-legend .excess b{color:var(--red-fg);text-align:right}
+.waste-card .suggestion{margin:0}
+.waste-dishes>span{display:block;font-size:9px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:6px}
+.waste-dishes>div{display:flex;flex-wrap:wrap;gap:5px}
+.waste-dishes .more{cursor:help}
+.disposal-guide{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:15px}
+.disposal-guide .disposal-note{margin:0}
+@media (max-width:1300px){.waste-grid{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:820px){
+  .waste-grid,.disposal-guide{grid-template-columns:1fr}
+  .waste-toolbar{flex-direction:column}
+  .segmented{width:100%}
+  .segmented button{flex:1;justify-content:center;padding:7px 6px}
+}
+
+/* Installed app (iPhone home screen): keep content clear of the notch / status bar and home indicator */
+.topbar{padding-top:env(safe-area-inset-top);height:calc(72px + env(safe-area-inset-top))}
+.auth-shell{padding-top:calc(32px + env(safe-area-inset-top));padding-bottom:calc(32px + env(safe-area-inset-bottom))}
+.sheet{padding-bottom:calc(26px + env(safe-area-inset-bottom))}
+@media(max-width:900px){
+  .topbar{height:calc(58px + env(safe-area-inset-top))}
+  .notif-fab{bottom:calc(76px + env(safe-area-inset-bottom))}
+}

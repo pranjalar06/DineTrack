@@ -30,3 +30,6 @@ new_backend/data/.auth_secret
 # Per-account uploaded data and upload backups
 new_backend/data/workspaces/
 *.upload-backup
+
+# Purchase orders (contain supplier email addresses)
+new_backend/data/purchase_orders.json

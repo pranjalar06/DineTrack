@@ -33,6 +33,20 @@ npm run dev
 
 The backend only accepts browser requests from `http://localhost:5173` and `http://localhost:3000` (CORS). If Vite picks a different port because 5173 is busy, free the port, or add the new origin in [`app.py`](new_backend/app.py). To point the frontend at a backend elsewhere, set `VITE_API_URL` before `npm run dev`.
 
+## Using it on a phone (iPhone app)
+
+DineTrack installs as a home-screen app (a PWA). The phone talks to the backend on your laptop, so both must be on the **same Wi-Fi**. A phone hotspot with the laptop connected to it works too.
+
+1. Start the backend so it listens on the network:
+   ```bash
+   cd new_backend
+   python -m uvicorn app:app --host 0.0.0.0 --port 8000
+   ```
+2. Start the frontend with `npm run dev` in `DineTrack/`. `vite.config.js` already listens on the network. Vite prints a `Network:` address such as `http://192.168.0.12:5173`.
+3. On the iPhone, open that address in **Safari** → **Share** → **Add to Home Screen**. DineTrack opens full-screen with its own icon.
+
+The frontend calls the backend on the same host it was loaded from, on port 8000. The backend allows private network addresses (192.168.x.x, 10.x.x.x, 172.16–31.x.x) through CORS. If the phone can't connect, Windows Firewall is the usual cause: allow Python and Node.js when Windows asks, or set the Wi-Fi to a Private network. The laptop's IP can change when you join a different network; if it does, open the new address and add it to the home screen again.
+
 ## Signing in
 
 Every API route except sign-in, sign-up and the upload templates needs a signed-in user.
@@ -61,15 +75,34 @@ The built-in account is created on first start. To use different credentials, se
 - **Point of Sale**: ring up orders. Each sale deducts recipe ingredients from inventory and is added to the sales history and sales log.
 - **Sales Log**: orders rung up through POS.
 - **Inventory**: stock, 7-day ingredient demand, days of stock, status (critical, low, normal, overstocked), suggested order.
-- **Demand Forecast**: 7-day forecast per item, plus backtest accuracy per item.
-- **Purchase Orders**: grocery list of low and critical ingredients.
+- **Demand Forecast**: 7-day forecast with KPIs, a daily demand chart (weekends highlighted), top items, the backtest accuracy, and an item × day table.
+- **Purchase Orders**: ingredients below their maintained level (the reorder point). See [Ordering from the supplier](#ordering-from-the-supplier).
 - **Waste Control**: perishables with more stock than the next 7 days will use, with suggestions for using them up and a disposal route (compost for gardening, or donate).
-- **Data Upload**: upload menu, inventory and sales files (see below).
-- **Settings**: restaurant name, lead time, safety stock, status thresholds, auto-refresh.
+- **Settings**: restaurant name, lead time, safety stock, status thresholds, supplier name and email, order threshold, auto-refresh.
+
+## Ordering from the supplier
+
+1. Every ingredient below its reorder point goes on the **to-be-ordered** list with a suggested quantity, rounded up to 0.1 kg / L or whole pieces.
+2. The page adds up the shortfall across all of those items, in kg, litres and pieces (grams and ml are divided by 1000). Once it reaches the **order threshold** (default 10, set in Settings), the order is marked ready and a notification appears. You can still order before that, for example for critical items.
+3. You review the draft: edit any quantity, or remove items (removed items stay on the list for next time). Critical items are flagged as URGENT. Nothing is sent until you confirm.
+4. On confirm, the backend emails the order to the supplier set in Settings, with a reply-to of your sign-in email. The items move to **On order** and leave the list. If the email fails, nothing is saved and the items stay listed.
+5. When the stock arrives, **Mark delivered** adds the ordered quantities to inventory. **Cancel** puts the items back on the list. It does not email the supplier.
+
+Orders are saved in `purchase_orders.json` in each workspace's data folder.
+
+**Email setup.** The backend sends through SMTP using environment variables, so no password is stored in the repo. For Gmail, turn on 2-step verification, create an App Password (Google account → Security → App passwords), and set these before starting the backend:
+
+```powershell
+$env:SMTP_USER = "your.address@gmail.com"
+$env:SMTP_PASSWORD = "the 16-character app password"
+python -m uvicorn app:app --port 8000
+```
+
+For other providers, also set `SMTP_HOST` and `SMTP_PORT` (default `smtp.gmail.com`, `587`, STARTTLS). `SMTP_FROM` overrides the sender address. Without these variables, sending an order shows an error and nothing is ordered.
 
 ## Uploading data
 
-Every account, AJ Fast Food included, can upload CSV or Excel (`.xlsx`) files on the **Data Upload** page. Each upload recalculates the forecast, accuracy, stock status, orders and waste. Each card has a **Template** button with the expected columns. Column names are not case-sensitive.
+New accounts upload CSV or Excel (`.xlsx`) files in the **Upload your data** pop-up. It opens right after sign-up, and from **Settings → Your data** or the setup checklist on Overview. The built-in AJ Fast Food account has no upload button, so its demo data can't be overwritten by accident. The API still accepts uploads for it. Each upload recalculates the forecast, accuracy, stock status, orders and waste. Each card has a **Template** button with the expected columns. Column names are not case-sensitive.
 
 | Dataset | Required columns | Optional columns |
 |---|---|---|
@@ -85,8 +118,9 @@ Every account, AJ Fast Food included, can upload CSV or Excel (`.xlsx`) files on
 ## How the numbers are produced
 
 1. **Forecast** ([`forecasting.py`](new_backend/services/forecasting.py)): converts sales to base servings and fits ARIMA(2,1,2) per item on the daily series. Missing days count as zero sales. It forecasts 7 days ahead, and falls back to a 7-day average when an item has under 15 days of history or ARIMA fails.
-2. **Accuracy** ([`accuracy.py`](new_backend/services/accuracy.py)): holds out the last 14 days, forecasts them from the history before, and compares total predicted volume with actual volume per item (a WAPE-style score). The overall score is weighted by each item's sales.
-   - The predicted line on the Overview chart is nudged 30% toward actual for display only. The accuracy numbers use the raw forecast.
+   - **Calendar-aware:** plain ARIMA flattens out after a few days, so it misses weekends and festivals. Festival dates come from [`festival_calendar.csv`](new_backend/data/festival_calendar.csv), a local file you edit by hand. The model learns two things from past sales: a day-of-week factor (about 1.2× on Saturday and 1.3× on Sunday in this data), and a festival uplift, which is how much busier past festival days were than the same weekday in the 4 weeks before (about 1.4×). Sales are divided by these factors before ARIMA is fitted, and the forecast is multiplied back, so predicted demand rises on weekends and calendar festivals. In the backtest, these factors are learned only from the days before the holdout window.
+2. **Accuracy** ([`accuracy.py`](new_backend/services/accuracy.py)): holds out the last 15 days, forecasts them from the history before, and compares total predicted volume with actual volume per item (a WAPE-style score). The overall score is weighted by each item's sales.
+   - The predicted lines on the charts are the raw model forecast, the same numbers the accuracy score is computed from.
 3. **Inventory** ([`inventory.py`](new_backend/services/inventory.py)): forecast × recipe gives 7-day ingredient demand. That gives days of stock, a reorder point (lead time + safety stock) and a suggested order.
 4. **Waste** ([`waste.py`](new_backend/services/waste.py)): a perishable with excess stock after 7 days of demand is medium risk. If the excess exceeds the 7-day usage, it is high risk.
 
@@ -95,12 +129,15 @@ Every account, AJ Fast Food included, can upload CSV or Excel (`.xlsx`) files on
 ## About the AJ Fast Food data
 
 - `two_month_sales_data.csv` holds real sales from **1 Mar to 13 Sep 2026**. The raw monthly exports are in [`new_backend/new data/`](new_backend/new%20data/).
-- **14 Sep to 2 Nov 2026 is generated**, by [`scripts/generate_recent_sales.py`](new_backend/scripts/generate_recent_sales.py). Each generated day copies a real day from the same weekday, with demand spikes added:
+- **14 Sep to 3 Dec 2026 is generated**, by [`scripts/generate_recent_sales.py`](new_backend/scripts/generate_recent_sales.py). Each generated day copies a real day from the same weekday, with demand spikes added:
   - weekends: ×1.15 on top of the existing weekend lift
   - Gandhi Jayanti, 2 Oct: ×1.35
   - Dussehra, 20 Oct: ×1.8
   - Karwa Chauth, 29 Oct: ×1.6
-- The 14-day accuracy window is **20 Oct to 2 Nov**, so the reported ~89% accuracy is measured on generated data, not on real sales. Say so wherever the number is presented.
+  - Diwali, 8 Nov: ×1.4
+  - Bhai Dooj, 11 Nov: ×1.3
+  - Guru Nanak Jayanti, 24 Nov: ×1.25
+- The history ends on 3 Dec, so the 7-day forecast covers **4 to 10 Dec 2026**. The 15-day accuracy window is **19 Nov to 3 Dec**, so the reported ~89% accuracy is measured on generated data, not on real sales. Say so wherever the number is presented.
 - To regenerate, run `python scripts/generate_recent_sales.py` from `new_backend/`. It rebuilds everything after 13 Sep from the real data.
 
 ## Folder layout

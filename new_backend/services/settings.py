@@ -8,7 +8,10 @@ DEFAULT_SETTINGS = {
     "critical_days": 2,
     "low_days": 4,
     "normal_days": 7,
-    "refresh_interval_seconds": 0
+    "refresh_interval_seconds": 0,
+    "order_threshold_units": 10,
+    "supplier_name": "",
+    "supplier_email": ""
 }
 
 

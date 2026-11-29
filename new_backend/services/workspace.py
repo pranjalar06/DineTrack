@@ -8,6 +8,7 @@ from datetime import date, datetime
 import pandas as pd
 
 from services.forecasting import (
+    load_festival_calendar,
     load_sales,
     forecast_all_items,
     trim_sparse_trailing_days,
@@ -31,6 +32,17 @@ from services.pos import (
     compute_consumption
 )
 
+from services.purchasing import (
+    CANCELLED,
+    DELIVERED,
+    OPEN,
+    OrderStore,
+    default_order_quantity,
+    order_unit,
+    send_order_email,
+    to_order_quantity
+)
+
 from services.settings import (
     DEFAULT_SETTINGS,
     load_settings,
@@ -47,6 +59,7 @@ INVENTORY_FILE = "current_kitchen_inventory.csv"
 RECIPES_FILE = "menu_ingredient_level.csv"
 POS_LOG_FILE = "pos_sales_log.csv"
 SETTINGS_FILE = "settings.json"
+PURCHASE_ORDERS_FILE = "purchase_orders.json"
 
 RAW_SALES_COLUMNS = [
     "Date", "Item", "Size", "Quantity_Sold",
@@ -70,7 +83,7 @@ POS_LOG_COLUMNS = [
 
 FORECAST_COLUMNS = ["date", "item", "forecast_quantity"]
 
-HOLDOUT_DAYS = 14
+HOLDOUT_DAYS = 15
 
 
 # =========================================================
@@ -252,6 +265,8 @@ class Workspace:
             self.pos_log = pd.DataFrame(columns=POS_LOG_COLUMNS)
             self.pos_log.to_csv(self.path(POS_LOG_FILE), index=False)
 
+        self.purchase_orders = OrderStore(self.path(PURCHASE_ORDERS_FILE))
+
         self.recompute()
 
     # -----------------------------------------------------
@@ -339,7 +354,8 @@ class Workspace:
         if self.inventory.empty:
 
             self.inventory_status = pd.DataFrame(columns=INVENTORY_COLUMNS + [
-                "Forecast_7_Day_Demand", "Days_of_Stock", "Status", "Suggested_Order"
+                "Forecast_7_Day_Demand", "Days_of_Stock", "Status", "Suggested_Order",
+                "Target_Level", "Order_To_Target"
             ])
             self.waste_analysis = self.inventory_status.reindex(columns=[
                 *self.inventory_status.columns, "Expected_7_Day_Usage",
@@ -369,12 +385,17 @@ class Workspace:
     # -----------------------------------------------------
 
     def _order_rows(self):
+        """Ingredients below their reorder point that are not already
+        on an order waiting for delivery."""
 
         status = self.inventory_status
 
         return status[
-            status["Status"].isin(["CRITICAL", "LOW"])
-            | (status["Suggested_Order"] > 0)
+            (
+                status["Status"].isin(["CRITICAL", "LOW"])
+                | (status["Suggested_Order"] > 0)
+            )
+            & ~status["Ingredient"].isin(self.purchase_orders.open_ingredients())
         ]
 
     def _waste_rows(self):
@@ -444,7 +465,12 @@ class Workspace:
                 None if self.sales.empty
                 else self.sales["Date"].max().strftime("%Y-%m-%d")
             ),
-            "forecast": self.forecast.to_dict(orient="records")
+            "forecast": self.forecast.to_dict(orient="records"),
+            "festivals": [
+                {"date": d, "festival": name}
+                for d in sorted(self.forecast["date"].unique())
+                if (name := load_festival_calendar().get(pd.Timestamp(d)))
+            ]
         }
 
     def item_forecast(self, item_name):
@@ -471,19 +497,51 @@ class Workspace:
 
     def orders_view(self):
 
+        rows = self._order_rows()[
+            [
+                "Ingredient",
+                "Unit",
+                "Current_Inventory",
+                "Forecast_7_Day_Demand",
+                "Days_of_Stock",
+                "Status",
+                "Suggested_Order",
+                "Target_Level",
+                "Order_To_Target"
+            ]
+        ].to_dict(orient="records")
+
+        for row in rows:
+            row["Order_Unit"] = order_unit(row["Unit"])[0]
+            # Order enough to reach the target level; the threshold
+            # below still counts only the shortfall under the
+            # maintained level (Suggested_Order).
+            row["Order_Quantity"] = default_order_quantity(
+                row["Order_To_Target"], row["Unit"]
+            )
+
+        # "Units" below the maintained level, counted in kg / L / pcs
+        shortfall = sum(
+            to_order_quantity(row["Suggested_Order"], row["Unit"])[0]
+            for row in rows
+        )
+
+        threshold = float(self.settings["order_threshold_units"])
+
         return {
-            "orders": self._order_rows()[
-                [
-                    "Ingredient",
-                    "Unit",
-                    "Current_Inventory",
-                    "Forecast_7_Day_Demand",
-                    "Days_of_Stock",
-                    "Status",
-                    "Suggested_Order"
-                ]
-            ].to_dict(orient="records")
+            "orders": rows,
+            "shortfall_units": round(shortfall, 2),
+            "threshold_units": threshold,
+            "ready_to_order": bool(rows) and shortfall >= threshold,
+            "supplier": {
+                "name": self.settings["supplier_name"],
+                "email": self.settings["supplier_email"]
+            }
         }
+
+    def purchase_orders_view(self):
+
+        return {"purchase_orders": self.purchase_orders.newest_first()}
 
     def waste_view(self):
 
@@ -561,6 +619,17 @@ class Workspace:
     def update_settings(self, updates):
 
         merged = {**self.settings, **updates}
+
+        if float(merged["order_threshold_units"]) <= 0:
+            raise ValueError("Order threshold must be more than 0")
+
+        email = str(merged["supplier_email"]).strip()
+
+        if email and ("@" not in email or "." not in email.split("@")[-1]):
+            raise ValueError("Enter a valid supplier email address")
+
+        merged["supplier_email"] = email
+        merged["supplier_name"] = str(merged["supplier_name"]).strip()
 
         if not (
             merged["critical_days"]
@@ -806,3 +875,141 @@ class Workspace:
             "shortfalls": shortfalls,
             "inventory": updated_rows
         }
+
+    # -----------------------------------------------------
+    # Purchase orders
+    # -----------------------------------------------------
+
+    def place_purchase_order(self, lines, reply_to=None):
+        """lines: [{"ingredient", "quantity"}] with quantity in order
+        units (kg / L / pcs), as reviewed and edited by the user.
+        Emails the supplier, then records the order as sent."""
+
+        supplier = {
+            "name": self.settings["supplier_name"],
+            "email": self.settings["supplier_email"]
+        }
+
+        if not supplier["email"]:
+            raise ValueError("Add your supplier's email in Settings first")
+
+        if not lines:
+            raise ValueError("The order has no items")
+
+        with self.lock:
+
+            status = self.inventory_status.set_index("Ingredient")
+            on_order = self.purchase_orders.open_ingredients()
+
+            order_lines = []
+            seen = set()
+
+            for line in lines:
+
+                name = line["ingredient"]
+                quantity = float(line["quantity"])
+
+                if name in seen:
+                    raise ValueError(f"{name} is listed twice")
+
+                if name not in status.index:
+                    raise ValueError(f"{name} is not in your inventory")
+
+                if name in on_order:
+                    raise ValueError(f"{name} is already on an order awaiting delivery")
+
+                if not quantity > 0:
+                    raise ValueError(f"Enter a quantity above 0 for {name}")
+
+                seen.add(name)
+
+                row = status.loc[name]
+                label, factor = order_unit(row["Unit"])
+
+                order_lines.append({
+                    "ingredient": name,
+                    "unit": row["Unit"],
+                    "order_unit": label,
+                    "order_quantity": round(quantity, 3),
+                    "base_quantity": round(quantity * factor, 3),
+                    "critical": row["Status"] == "CRITICAL"
+                })
+
+            now = datetime.now().isoformat(timespec="seconds")
+
+            order = {
+                "id": self.purchase_orders.new_id(),
+                "created_at": now,
+                "sent_at": now,
+                "delivered_at": None,
+                "status": OPEN,
+                "supplier": supplier,
+                "lines": order_lines
+            }
+
+            # Raises if SMTP is not configured or sending fails, in
+            # which case nothing is saved and the items stay listed.
+            send_order_email(order, self.settings["restaurant_name"], reply_to)
+
+            self.purchase_orders.add(order)
+
+        return order
+
+    def _open_order(self, order_id):
+
+        order = self.purchase_orders.get(order_id)
+
+        if order is None:
+            raise KeyError(order_id)
+
+        if order["status"] != OPEN:
+            raise ValueError(f"Order {order_id} is already {order['status']}")
+
+        return order
+
+    def mark_order_delivered(self, order_id):
+        """Adds the ordered quantities to stock."""
+
+        with self.lock:
+
+            order = self._open_order(order_id)
+
+            inventory = self.inventory.copy()
+
+            for line in order["lines"]:
+
+                mask = (
+                    (inventory["Ingredient"] == line["ingredient"])
+                    & (inventory["Unit"] == line["unit"])
+                )
+
+                if mask.any():
+                    inventory.loc[mask, "Current_Inventory"] = (
+                        inventory.loc[mask, "Current_Inventory"].astype(float)
+                        + line["base_quantity"]
+                    )
+
+            inventory.to_csv(self.path(INVENTORY_FILE), index=False)
+            self.inventory = inventory
+
+            order["status"] = DELIVERED
+            order["delivered_at"] = datetime.now().isoformat(timespec="seconds")
+            self.purchase_orders.save()
+
+            self.refresh_inventory()
+
+        return order
+
+    def cancel_order(self, order_id):
+        """Puts the order's items back on the to-be-ordered list. The
+        supplier is not emailed; let them know directly."""
+
+        with self.lock:
+
+            order = self._open_order(order_id)
+
+            order["status"] = CANCELLED
+            order["cancelled_at"] = datetime.now().isoformat(timespec="seconds")
+            self.purchase_orders.save()
+
+        return order

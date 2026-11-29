@@ -13,6 +13,8 @@ from services.auth import (
     DEMO_WORKSPACE
 )
 
+from services.purchasing import EmailNotConfigured
+
 from services.workspace import (
     UPLOADS,
     Workspace,
@@ -47,6 +49,15 @@ app.add_middleware(
         "http://localhost:3000",
         "http://localhost:5173"
     ],
+
+    # Phones on the same Wi-Fi open the app at http://<laptop-ip>:5173,
+    # so also allow private network addresses (192.168.x.x, 10.x.x.x,
+    # 172.16-31.x.x) on the frontend ports.
+    allow_origin_regex=(
+        r"http://(192\.168\.\d{1,3}\.\d{1,3}"
+        r"|10\.\d{1,3}\.\d{1,3}\.\d{1,3}"
+        r"|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}):(5173|3000)"
+    ),
 
     allow_credentials=True,
 
@@ -281,6 +292,72 @@ def get_order_recommendations(ws: Workspace = Depends(current_workspace)):
 
 
 # =========================================================
+# PURCHASE ORDERS (sent to the supplier by email)
+# =========================================================
+
+class PurchaseOrderLine(BaseModel):
+    ingredient: str
+    quantity: float
+
+
+class PurchaseOrderRequest(BaseModel):
+    lines: list[PurchaseOrderLine]
+
+
+@app.get("/api/purchase-orders")
+def get_purchase_orders(ws: Workspace = Depends(current_workspace)):
+
+    return ws.purchase_orders_view()
+
+
+@app.post("/api/purchase-orders")
+def place_purchase_order(
+    request: PurchaseOrderRequest,
+    user: dict = Depends(current_user)
+):
+
+    ws = workspace_for(user)
+
+    try:
+        return ws.place_purchase_order(
+            [line.model_dump() for line in request.lines],
+            reply_to=user["email"]
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except EmailNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except OSError as exc:
+        # smtplib errors (bad login, unreachable server) are OSErrors
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not email the supplier: {exc}. Nothing was ordered."
+        )
+
+
+def _order_action(action, order_id):
+
+    try:
+        return action(order_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Order not found")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/api/purchase-orders/{order_id}/delivered")
+def mark_purchase_order_delivered(order_id: str, ws: Workspace = Depends(current_workspace)):
+
+    return _order_action(ws.mark_order_delivered, order_id)
+
+
+@app.post("/api/purchase-orders/{order_id}/cancel")
+def cancel_purchase_order(order_id: str, ws: Workspace = Depends(current_workspace)):
+
+    return _order_action(ws.cancel_order, order_id)
+
+
+# =========================================================
 # WASTE
 # =========================================================
 
@@ -435,6 +512,9 @@ class SettingsUpdate(BaseModel):
     low_days: float | None = None
     normal_days: float | None = None
     refresh_interval_seconds: int | None = None
+    order_threshold_units: float | None = None
+    supplier_name: str | None = None
+    supplier_email: str | None = None
 
 
 @app.get("/api/settings")

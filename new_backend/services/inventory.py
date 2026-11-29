@@ -169,6 +169,33 @@ def calculate_inventory_status(
     )
 
     # -----------------------------------------------------
+    # Order up to the target level
+    # -----------------------------------------------------
+    #
+    # Suggested_Order only fills stock back to the reorder point, so
+    # an item would be low again straight after delivery. A purchase
+    # order instead tops stock up to Target_Stock_Days of forecast
+    # demand (never less than the reorder point).
+
+    if "Target_Stock_Days" in result.columns:
+        target_days = pd.to_numeric(
+            result["Target_Stock_Days"], errors="coerce"
+        ).fillna(normal_days)
+    else:
+        target_days = normal_days
+
+    result["Target_Level"] = np.maximum(
+        result["Reorder_Point"],
+        result["Forecast_Daily_Demand"] * target_days
+    )
+
+    result["Order_To_Target"] = np.maximum(
+        0,
+        result["Target_Level"]
+        - result["Current_Inventory"]
+    )
+
+    # -----------------------------------------------------
     # Inventory status
     # -----------------------------------------------------
 

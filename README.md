@@ -65,7 +65,7 @@ The built-in account is created on first start. To use different credentials, se
 | Accounts | `new_backend/data/users.json` | Email, name, restaurant name, workspace, salt, PBKDF2-SHA256 password hash (200,000 iterations), created-at time. Plain-text passwords are never stored. |
 | Token signing secret | `new_backend/data/.auth_secret` | Generated on first start. Login tokens are HMAC-signed and last 7 days. Deleting this file signs everyone out. |
 | AJ Fast Food data | `new_backend/data/*.csv`, `settings.json` | The built-in restaurant. |
-| Each new account's data | `new_backend/data/workspaces/<id>/` | `<id>` is the first 16 hex characters of the SHA-256 of the account's email. It holds the same file names as AJ's data, plus that account's `settings.json`. |
+| Each new account's data | `new_backend/data/workspaces/<id>/` | `<id>` is the first 16 hex characters of the SHA-256 of the account's email. It holds the same file names as AJ's data, and that account's `settings.json`. |
 
 `users.json`, `.auth_secret` and `workspaces/` are in `.gitignore`, so accounts and uploaded data are never committed. There is no admin page: to remove an account, stop the backend, delete its entry from `users.json` and its `workspaces/<id>/` folder, then restart.
 

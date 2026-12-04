@@ -87,6 +87,13 @@ The built-in account is created on first start. To use different credentials, se
 3. You review the draft: edit any quantity, or remove items (removed items stay on the list for next time). Critical items are flagged as URGENT. Nothing is sent until you confirm.
 4. On confirm, the backend emails the order to the supplier set in Settings, with a reply-to of your sign-in email. The items move to **On order** and leave the list. If the email fails, nothing is saved and the items stay listed.
 5. When the stock arrives, **Mark delivered** adds the ordered quantities to inventory. **Cancel** puts the items back on the list. It does not email the supplier.
+6. 6. Smart demand forecasting
+- Analyse historical ingredient consumption.
+- Predict how much stock will be required over the next 7, 15, or 30 days.
+7. Supplier management
+- Maintain multiple suppliers for different ingredients.
+- Store supplier name, email, contact number, pricing and delivery time.
+- Allow users to select a preferred supplier for each ingredient.
 
 Orders are saved in `purchase_orders.json` in each workspace's data folder.
 
